@@ -332,6 +332,10 @@
         <button id="zoomRst" title="表示をリセット">⟳</button>
       </div>
       <div class="spacer"></div>
+      <span class="pill" id="ioStatus" style="display:none"></span>
+      <button class="btn ghost" id="saveBtn" title="現在の設計をJSONファイルとして保存">💾 保存</button>
+      <button class="btn ghost" id="loadBtn" title="JSONファイルから設計を読み込み">📂 読み込み</button>
+      <input type="file" id="loadFile" accept="application/json,.json" style="display:none">
       <button class="btn ghost" id="toggleReport">📋 部材リスト</button>
       <button class="btn" id="printBtn">🖨 設計図を印刷</button>
     </div>
@@ -399,6 +403,8 @@ const S={H:1800,W:900,D:300,T:18,BT:6,shelves:4,dividers:1,
          divs:null,      // [{x,t?,d?}] (x=centre from left) or null=even from S.dividers
          colShelves:null, // [[{y,t?,d?},…] per column] or null=even from S.shelves
          backZ:null};    // back panel front-face depth position (mm from front); null=flush at rear
+// deep snapshot of the initial state, used to fill in any fields a loaded JSON file omits
+const DEFAULT_STATE=JSON.parse(JSON.stringify(S));
 const MAT={ply:{name:'構造用合板',E:7000,label:'合板'},
            pine:{name:'パイン集成材',E:9000,label:'パイン集成'},
            mdf:{name:'MDF',E:3600,label:'MDF'}}; // E in N/mm^2 (approx)
@@ -478,6 +484,75 @@ document.getElementById('printBtn').addEventListener('click',buildPrint);
 function sync(){
   document.getElementById('sizePill').textContent=`${fmt(S.H)} × ${fmt(S.W)} × ${fmt(S.D)} mm`;
 }
+
+/* ================= save / load design as JSON ================= */
+function ioStatus(msg,isErr){
+  const el=document.getElementById('ioStatus'); if(!el)return;
+  el.textContent=msg; el.style.color=isErr?'var(--warn)':'var(--accent)'; el.style.display='inline-block';
+  clearTimeout(ioStatus._t); ioStatus._t=setTimeout(()=>{el.style.display='none';},4000);
+}
+function saveDesign(){
+  const payload={app:'shelf-studio-design',version:1,savedAt:new Date().toISOString(),state:S};
+  const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const ts=new Date(); const pad=n=>String(n).padStart(2,'0');
+  const stamp=`${ts.getFullYear()}${pad(ts.getMonth()+1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}`;
+  const a=document.createElement('a');
+  a.href=url; a.download=`本棚設計_${fmt(S.W)}x${fmt(S.H)}x${fmt(S.D)}_${stamp}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  ioStatus('✓ 保存しました');
+}
+// reflect every field of S back onto the control panel's inputs/sliders/toggles
+function syncControlsFromState(){
+  ['H','W','D','T'].forEach(id=>{
+    const inp=document.getElementById(id), sl=document.getElementById(id+'_s');
+    S[id]=clamp(id,+S[id]); inp.value=fmt(S[id]); if(sl)sl.value=S[id];
+  });
+  document.getElementById('BT').value=fmt(S.BT);
+  const loadInp=document.getElementById('load'), loadSl=document.getElementById('load_s');
+  S.load=Math.max(+loadSl.min,Math.min(+loadSl.max,S.load||0));
+  loadInp.value=S.load; loadSl.value=S.load;
+  S.botGap=Math.max(0,S.botGap||0);
+  document.getElementById('botGap').value=fmt(S.botGap);
+  document.getElementById('botGap_s').value=Math.min(200,S.botGap);
+  document.getElementById('botGapField').style.display=S.botMode==='in'?'block':'none';
+  const segSet=(segId,attr,val)=>{const b=document.querySelector(`#${segId} button[data-${attr}="${val}"]`); if(b) segOn(segId,b);};
+  segSet('topModeSeg','topmode',S.topMode);
+  segSet('botModeSeg','botmode',S.botMode);
+  segSet('joinSeg','join',S.join);
+  segSet('matSeg','mat',S.mat);
+  SEL=null; dragState=null; panState=null; Z2=1; PX=0; PY=0;
+  sync();
+}
+function applyLoadedState(obj){
+  const incoming=(obj && typeof obj.state==='object' && obj.state) ? obj.state : obj;
+  if(!incoming || typeof incoming!=='object' || typeof incoming.H!=='number' || typeof incoming.W!=='number' || typeof incoming.D!=='number')
+    throw new Error('この本棚設計アプリのJSONファイルではないようです');
+  Object.keys(S).forEach(k=>delete S[k]);
+  Object.assign(S, JSON.parse(JSON.stringify(DEFAULT_STATE)), incoming);
+  syncControlsFromState();
+  render(); updateZoomLabel();
+}
+function loadDesignFile(file){
+  const reader=new FileReader();
+  reader.onload=()=>{
+    try{
+      applyLoadedState(JSON.parse(reader.result));
+      ioStatus('✓ 読み込みました');
+    }catch(e){
+      ioStatus('✗ 読み込みに失敗しました: '+e.message, true);
+    }
+  };
+  reader.onerror=()=>ioStatus('✗ ファイルの読み込みに失敗しました', true);
+  reader.readAsText(file);
+}
+document.getElementById('saveBtn').addEventListener('click',saveDesign);
+document.getElementById('loadBtn').addEventListener('click',()=>document.getElementById('loadFile').click());
+document.getElementById('loadFile').addEventListener('change',e=>{
+  const f=e.target.files&&e.target.files[0]; if(f) loadDesignFile(f);
+  e.target.value=''; // allow re-selecting the same file next time
+});
 
 /* ================= geometry model (per-instance / per-cell) ================= */
 // pick an override field off a stored object, else the auto default
